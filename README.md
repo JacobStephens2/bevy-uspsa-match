@@ -1,4 +1,9 @@
-# Bevy USPSA
+# Practical Range in Bevy
+
+**[Play it in your browser](https://range.stephens.page/bevy/)**, on a computer or a phone.
+
+It is one of four versions of the same range, each in a different engine:
+**[range.stephens.page](https://range.stephens.page)**.
 
 A **3D first-person** shooting game built like a **USPSA** (practical-shooting)
 stage, made with [Bevy](https://bevyengine.org/) 0.18 (Rust). The range and
@@ -8,20 +13,22 @@ No art or audio assets.
 
 ## Play
 
-1. **MAKE READY** (button or `Space`), then wait for the random-delay **buzzer**.
+1. Click to start (or tap **MAKE READY**), then wait for the random-delay **buzzer**.
 2. **Move and shoot** the downrange targets:
    - **Paper** (tan, A/C/D zones) — needs two hits; aim centre for the A zone.
    - **Steel** (gray plates) — knock each one down with a hit.
    - **No-shoots** (white) — *don't* hit these; each hit is a penalty.
-3. The timer stops when every target is engaged, or press **STOP** (`Space`).
-4. You're scored on **hit factor**; **NEXT STAGE** (`N`) builds a fresh stage.
+3. The timer stops when every target is engaged, or press **STOP** (`Enter`).
+4. You're scored on **hit factor**; **NEXT STAGE** (`N`) builds a fresh stage. From stage 2 on,
+   two gunmen shoot back.
 
 ## Controls
 
-- **Mobile:** left thumb = move, drag the right side of the screen = look,
+- **Touch:** left thumb = move, drag the right side of the screen = look,
   **FIRE** button = shoot, **RELOAD** button = reload. The crosshair is where
   you'll hit.
-- **Desktop:** `WASD` = move, mouse = look, left-click = fire, `R` = reload.
+- **Mouse and keyboard:** `WASD` = move, mouse = look, left-click = fire (one shot a click),
+  `R` = reload, `Space` = start or retry, `Esc` = free the mouse.
 
 You carry a **10-round magazine** — you can't clear a stage on one mag, so
 reload when you run low. A reload takes ~1.8s and that time counts against your
@@ -46,6 +53,15 @@ Each paper scores its best two hits. **Hit factor = max(0, points) / time.**
 ```sh
 cargo run --release
 ```
+
+## Browser
+
+```sh
+./build_web.sh                       # builds the game and its page into dist/
+```
+
+Requires the Rust `wasm32-unknown-unknown` target, `trunk` and `brotli`. `site/` holds
+[range.stephens.page](https://range.stephens.page), the page that links the four versions.
 
 ## Android
 

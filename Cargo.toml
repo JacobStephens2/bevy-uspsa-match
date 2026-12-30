@@ -6,6 +6,11 @@ edition = "2024"
 [lib]
 crate-type = ["rlib", "cdylib"]
 
+# Named apart from the library so a browser build has one artifact to pick.
+[[bin]]
+name = "range"
+path = "src/main.rs"
+
 [dependencies]
 rand = "0.8"
 # Base entry (no features) so the Bevy derive macros can locate the `bevy`
@@ -40,6 +45,11 @@ bevy = { version = "0.18.1", default-features = false, features = [
     "bevy_audio",
     "wav",
 ] }
+
+# Browser: rand 0.8 gets its randomness from the Web Crypto API.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+getrandom = { version = "0.2", features = ["js"] }
+web-sys = { version = "0.3", features = ["Document", "Element", "MediaQueryList", "Window"] }
 
 [package.metadata.android]
 package = "com.jacobstephens.uspsamatch"
