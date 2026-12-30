@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Practical Range</title>
+<meta name="description" content="One 3D shooting range, built four times: in Three.js, Bevy, Unity and Unreal Engine.">
+<meta name="theme-color" content="#23262b">
+<link rel="canonical" href="https://range.stephens.page/">
+<link rel="icon" href="target.svg" type="image/svg+xml">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Practical Range">
+<meta property="og:description" content="One 3D shooting range, built in four game engines.">
+<meta property="og:url" content="https://range.stephens.page/">
+<meta property="og:image" content="https://range.stephens.page/share.jpg">
+<meta name="twitter:card" content="summary_large_image">
+<style>
+:root{--steel:#23262b;--deep:#17191d;--paper:#f4efe6;--soft:#c9c6bf;--orange:#ff9a3d;--line:#f4efe62e;
+  --head:"Avenir Next Condensed","Roboto Condensed","Arial Narrow","Helvetica Neue",sans-serif;
+  --sans:"Avenir Next",Avenir,"Segoe UI",Roboto,"Helvetica Neue",sans-serif}
+*{box-sizing:border-box}
+html{color-scheme:dark;background:var(--steel)}
+body{margin:0;color:var(--soft);font:500 1.125rem/1.55 var(--sans)}
+img{display:block;width:100%;height:auto}
+a{color:var(--orange);text-underline-offset:.2em}
+:focus-visible{outline:3px solid var(--orange);outline-offset:4px}
+h1,h2,p,ul{margin:0}
+h1,h2{color:var(--paper);font-family:var(--head);font-weight:700;line-height:1;text-wrap:balance}
+.wrap{width:min(1120px,100% - 2.5rem);margin-inline:auto}
+
+header{padding:clamp(1.75rem,4vw,3rem) 0 0}
+h1{font-size:clamp(3rem,9vw,6rem)}
+.pitch{margin-top:.8rem;max-width:36em;color:var(--paper);font-size:clamp(1.2rem,2.4vw,1.5rem);line-height:1.35}
+.picks{display:grid;grid-template-columns:repeat(4,1fr);gap:clamp(.6rem,1.5vw,1rem);margin-top:1.6rem;padding:0;list-style:none}
+.picks a{display:block;height:100%;padding:.95rem 1.2rem 1.05rem;border-radius:4px;background:var(--orange);color:var(--deep);text-decoration:none}
+.picks a:hover,.go:hover{background:var(--paper)}
+.picks b{display:block;font:700 clamp(1.4rem,2.6vw,1.9rem)/1.1 var(--head)}
+.picks span{display:block;margin-top:.3rem;font-weight:600;font-size:1rem}
+.go{display:inline-block;padding:.85rem 1.5rem;border-radius:4px;background:var(--orange);color:var(--deep);font-weight:700;text-decoration:none}
+
+.view{position:relative;margin-top:clamp(1.4rem,3vw,2rem);aspect-ratio:16/9;border:1px solid var(--line);border-radius:4px;overflow:hidden;background:var(--deep)}
+.view img{position:absolute;inset:0;height:100%;object-fit:cover;opacity:0;transition:opacity .5s}
+.view img.on{opacity:1}
+.view p{position:absolute;left:0;bottom:0;padding:.45rem .9rem;background:var(--deep);color:var(--paper);font:700 1.15rem/1.2 var(--head)}
+
+.engines{padding:clamp(3.5rem,8vw,6rem) 0}
+.engine{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.45fr);gap:clamp(1.5rem,5vw,4rem);align-items:center;padding:clamp(2rem,4vw,3rem) 0;border-top:1px solid var(--line)}
+.engine img{border:1px solid var(--line);border-radius:4px}
+.engine h2{font-size:clamp(2.1rem,4.4vw,3rem)}
+.engine p{margin-top:.7rem;max-width:28em}
+.engine .go{margin-top:1.3rem}
+.engine small{display:block;margin-top:.8rem;font-size:1rem}
+footer{padding:2.25rem 0 3.25rem;background:var(--deep);font-size:1rem}
+@media (max-width:760px){
+  .picks{grid-template-columns:1fr}
+  .picks a{display:flex;align-items:baseline;justify-content:space-between;gap:.75rem;padding:.75rem 1rem}
+  .picks b{font-size:1.35rem}
+  .picks span{margin:0;font-size:.95rem;text-align:right;white-space:nowrap}
+  .engine{grid-template-columns:1fr}
+}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<header class="wrap">
+  <h1>Practical Range</h1>
+  <p class="pitch">Beat the clock on the first stage. The second one shoots back. One 3D range, built in four game engines.</p>
+  <ul class="picks" aria-label="The four versions">
+    <li><a href="https://uspsa-shooter.stephens.page/"><b>Three.js</b><span>Computer</span></a></li>
+    <li><a href="bevy/"><b>Bevy</b><span>Computer or phone</span></a></li>
+    <li><a href="unity/"><b>Unity</b><span>Computer or phone</span></a></li>
+    <li><a href="unreal/"><b>Unreal Engine</b><span>Computer</span></a></li>
+  </ul>
+  <div class="view">
+    <img class="on" src="three-2.webp" width="1280" height="720" alt="Three.js: paper targets behind a rope fence on a gravel range." data-name="Three.js">
+    <img src="bevy.webp" width="1280" height="720" alt="Bevy: paper and steel targets behind an orange fault line." data-name="Bevy">
+    <img src="unity.webp" width="1280" height="720" alt="Unity: targets and plywood walls on open dirt." data-name="Unity">
+    <img src="unreal.webp" width="1280" height="720" alt="Unreal Engine: a bay ringed by earth berms." data-name="Unreal Engine">
+    <p aria-hidden="true">Three.js</p>
+  </div>
+</header>
+
+<main class="wrap engines">
+  <section class="engine">
+    <div>
+      <h2>Three.js</h2>
+      <p>The most finished of the four, with a leaderboard for your best runs.</p>
+      <a class="go" href="https://uspsa-shooter.stephens.page/">Play in your browser</a>
+      <small>Needs a mouse and keyboard. <a href="https://github.com/JacobStephens2/uspsa-shooter-web">Source</a></small>
+    </div>
+    <img src="three.webp" width="1280" height="720" alt="The second stage in Three.js, with barrels for cover." loading="lazy">
+  </section>
+  <section class="engine">
+    <div>
+      <h2>Bevy</h2>
+      <p>Written in Rust. Every stage is laid out fresh, so no two runs match.</p>
+      <a class="go" href="bevy/">Play in your browser</a>
+      <small>On a phone, hold it sideways. <a href="https://github.com/JacobStephens2/bevy-uspsa-match">Source</a></small>
+    </div>
+    <img src="bevy-2.webp" width="1280" height="720" alt="The Bevy version." loading="lazy">
+  </section>
+  <section class="engine">
+    <div>
+      <h2>Unity</h2>
+      <p>Written in C#. The biggest field of targets, with plywood walls to shoot around.</p>
+      <a class="go" href="unity/">Play in your browser</a>
+      <small>On a phone, hold it sideways. <a href="https://github.com/JacobStephens2/unity-uspsa-match-android">Source</a></small>
+    </div>
+    <img src="unity-2.webp" width="1280" height="720" alt="The Unity version." loading="lazy">
+  </section>
+  <section class="engine">
+    <div>
+      <h2>Unreal Engine</h2>
+      <p>Written in C++. In the second stage a gunman shoots back, so use the barricades.</p>
+      <a class="go" href="unreal/">Play in your browser</a>
+      <small>Needs a mouse, a keyboard and a recent Chrome, Edge or Safari. <a href="https://github.com/JacobStephens2/uspsa-match-unreal-windows">Source</a></small>
+    </div>
+    <img src="unreal-2.webp" width="1280" height="720" alt="The Unreal Engine version." loading="lazy">
+  </section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <p>Made by <a href="https://stephens.page">Jacob Stephens</a>. More at <a href="https://games.stephens.page">games.stephens.page</a>. I built <a href="https://horse.stephens.page">a poker game</a> in several engines too.</p>
+  </div>
+</footer>
+<script>
+  const views = [...document.querySelectorAll(".view img")], label = document.querySelector(".view p");
+  let current = 0;
+  if (!matchMedia("(prefers-reduced-motion: reduce)").matches)
+    setInterval(() => {
+      if (document.hidden) return;
+      current = (current + 1) % views.length;
+      views.forEach((view, i) => view.classList.toggle("on", i === current));
+      label.textContent = views[current].dataset.name;
+    }, 3000);
+</script>
+</body>
+</html>

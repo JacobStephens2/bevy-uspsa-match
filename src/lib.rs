@@ -1,9 +1,9 @@
-//! Bevy USPSA — a 3D first-person practical-shooting (USPSA) range. Make ready,
+//! Practical Range in Bevy: a 3D first-person practical-shooting (USPSA) range. Make ready,
 //! wait for the buzzer, then move around and shoot: paper targets with A/C/D
 //! zones and steel poppers score, no-shoots penalize. Scored on hit factor.
 //!
-//! Desktop: WASD to move, mouse to look, left-click to fire.
-//! Mobile: left thumb to move, drag the right side to look, FIRE to shoot.
+//! Desktop and browser: WASD to move, mouse to look, left-click to fire.
+//! Touch: left thumb to move, drag the right side to look, FIRE to shoot.
 //!
 //! Targets and the range are built from primitive meshes (no art assets) and
 //! every sound is synthesized at startup (no audio files).
@@ -15,8 +15,12 @@ use audio::{AudioAssets, Sfx, build_audio_assets, play_sfx};
 use bevy::audio::{AudioSource, Volume};
 use bevy::core_pipeline::tonemapping::Tonemapping;
 use bevy::input::mouse::AccumulatedMouseMotion;
+use bevy::light::{NotShadowCaster, NotShadowReceiver};
 use bevy::prelude::*;
-use game::{MAG_SIZE, Match, Phase, TKind};
+use bevy::sprite::Anchor;
+use bevy::window::{CursorGrabMode, CursorOptions};
+use game::{MAG_SIZE, Match, Phase, RELOAD_TIME, TKind};
+use std::f32::consts::PI;
 
 const EYE_H: f32 = 1.6;
 const MOVE_SPEED: f32 = 4.2;
@@ -25,16 +29,16 @@ const BOUND_Z_NEAR: f32 = 12.0;
 const BOUND_Z_FAR: f32 = -1.0;
 
 // HUD button geometry (in the 2D overlay's world space).
-const BTN_W: f32 = 150.0;
-const BTN_H: f32 = 48.0;
-const MATCH_BTN_Y: f32 = 300.0;
-const MATCH_BTN_XS: [f32; 3] = [-220.0, 0.0, 220.0];
-const FIRE_POS: Vec2 = Vec2::new(440.0, -250.0);
+// Sized for thumbs: a phone held sideways shows this layout at under half size.
+const BTN_W: f32 = 270.0;
+const BTN_H: f32 = 92.0;
+const MATCH_BTN_Y: f32 = 262.0;
+const MATCH_BTN_XS: [f32; 3] = [-160.0, 0.0, 160.0];
 const FIRE_R: f32 = 95.0;
-const JOY_CENTER: Vec2 = Vec2::new(-440.0, -250.0);
+const FIRE_Y: f32 = -250.0;
 const JOY_R: f32 = 120.0;
 const HEALTH_W: f32 = 320.0;
-const HEALTH_POS: Vec2 = Vec2::new(-360.0, 350.0);
+const HEALTH_Y: f32 = 350.0;
 
 // ---------------------------------------------------------------------------
 // Markers / resources
@@ -51,6 +55,22 @@ struct HudCam;
 struct TargetEntity;
 #[derive(Component)]
 struct SteelPlate(usize);
+
+/// A readout and its text size, which grows on a phone.
+#[derive(Component)]
+struct HudText(f32);
+
+/// A printed zone of a paper target, which turns green once the target has its two hits.
+#[derive(Component)]
+struct PaperZone {
+    target: usize,
+    plain: Handle<StandardMaterial>,
+    done: Handle<StandardMaterial>,
+}
+
+/// The check mark on a finished paper target.
+#[derive(Component)]
+struct DoneMark(usize);
 #[derive(Component)]
 struct Hole;
 #[derive(Component)]
@@ -66,7 +86,31 @@ struct HealthFill;
 #[derive(Component)]
 struct DamageFlash;
 
-const SERAPE: Color = Color::srgb(0.72, 0.27, 0.20);
+/// Keeps a HUD item this far in from the left (-1) or right (1) edge of the screen.
+#[derive(Component)]
+struct FromEdge {
+    side: f32,
+    inset: f32,
+}
+/// Shown only while the player is using a touch screen.
+#[derive(Component)]
+struct TouchOnly;
+#[derive(Component)]
+struct Prompt;
+#[derive(Component)]
+struct Hint;
+#[derive(Component)]
+struct Pistol {
+    shots: u32,
+    kick: f32, // 1 at the shot, back to 0
+}
+#[derive(Component)]
+struct PistolSlide;
+#[derive(Component)]
+struct PistolFlash;
+
+const PISTOL_REST: Vec3 = Vec3::new(0.16, -0.17, -0.48);
+const JACKET: Color = Color::srgb(0.17, 0.19, 0.22);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum HudKind {
@@ -98,15 +142,23 @@ enum Btn {
 #[derive(Component)]
 struct BtnLabel(Btn);
 
-#[derive(Resource, Clone)]
-struct UiFont(Handle<Font>);
-
 /// Per-frame control intent, filled by the input systems.
 #[derive(Resource, Default)]
 struct Controls {
     move_vec: Vec2, // x = strafe, y = forward
     look: Vec2,     // yaw delta, pitch delta
     fire: bool,
+}
+
+/// How the player is playing right now.
+#[derive(Resource, Default)]
+struct Hands {
+    /// They last used a touch screen rather than a mouse.
+    touch: bool,
+    /// The mouse is aiming, so its pointer is hidden and held in the window.
+    aiming: bool,
+    /// Seconds since we asked for the mouse; a browser takes a moment to give it.
+    asked: f32,
 }
 
 /// Tracks which touches drive the move stick and the look drag.
@@ -130,29 +182,39 @@ pub fn main() {
     App::new()
         .add_plugins(DefaultPlugins.set(WindowPlugin {
             primary_window: Some(Window {
-                title: "Bevy USPSA Match".to_string(),
+                title: "Practical Range".to_string(),
                 resolution: (1100u32, 820u32).into(),
                 resizable: true,
+                // Browser: draw into the page's canvas (see web/index.html).
+                canvas: Some("#range".to_string()),
+                fit_canvas_to_parent: true,
                 ..default()
             }),
             ..default()
         }))
+        .insert_resource(GlobalVolume::new(Volume::Linear(0.6))) // room for sounds to overlap
         .insert_resource(ClearColor(Color::srgb(0.53, 0.62, 0.75))) // sky
         .insert_resource(Match::new())
         .init_resource::<Controls>()
         .init_resource::<TouchPad>()
+        .insert_resource(Hands { touch: starts_with_touch(), ..default() })
         .add_systems(Startup, setup)
         .add_systems(
             Update,
             (
+                place_hud,
+                hold_mouse,
                 gather_input,
                 apply_look_move,
                 fire_system,
+                animate_pistol,
                 clock,
                 spawn_targets,
                 sync_steel,
+                sync_paper,
                 sync_enemies,
                 hud,
+                prompts,
                 health_hud,
                 play_pending_sounds,
             )
@@ -176,14 +238,20 @@ fn setup(
             ..default()
         },
         Tonemapping::None,
+        Projection::Perspective(PerspectiveProjection {
+            fov: 60f32.to_radians(),
+            ..default()
+        }),
         AmbientLight {
             color: Color::WHITE,
-            brightness: 380.0,
+            brightness: 320.0,
             ..default()
         },
         Transform::from_xyz(0.0, EYE_H, 7.0),
+        Visibility::default(),
         Player { yaw: 0.0, pitch: 0.0 },
-    ));
+    ))
+    .with_children(|camera| spawn_pistol(camera, &mut meshes, &mut materials));
     // 2D HUD camera drawn on top.
     commands.spawn((
         Camera2d,
@@ -205,10 +273,11 @@ fn setup(
     // Sun.
     commands.spawn((
         DirectionalLight {
-            illuminance: 9000.0,
+            illuminance: 5200.0,
+            shadows_enabled: true,
             ..default()
         },
-        Transform::from_xyz(4.0, 10.0, 6.0).looking_at(Vec3::new(0.0, 1.0, -6.0), Vec3::Y),
+        Transform::from_xyz(5.0, 10.0, 5.0).looking_at(Vec3::new(0.0, 1.0, -6.0), Vec3::Y),
     ));
 
     // Ground + back berm + side walls.
@@ -232,9 +301,27 @@ fn setup(
         ));
     }
 
+    // Fault lines: orange boards on the ground where the player has to stop.
+    let line_mat = materials.add(Color::srgb(0.93, 0.45, 0.12));
+    let (left, right) = (-BOUND_X - 0.45, BOUND_X + 0.45);
+    let (front, back) = (BOUND_Z_FAR - 0.45, BOUND_Z_NEAR + 0.45);
+    for (x, z, w, d) in [
+        (0.0, front, right - left, 0.12),
+        (0.0, back, right - left, 0.12),
+        (left, (front + back) / 2.0, 0.12, back - front),
+        (right, (front + back) / 2.0, 0.12, back - front),
+    ] {
+        commands.spawn((
+            Mesh3d(meshes.add(Cuboid::new(w, 0.08, d))),
+            MeshMaterial3d(line_mat.clone()),
+            Transform::from_xyz(x, 0.04, z),
+            NotShadowCaster,
+            NotShadowReceiver,
+        ));
+    }
+
     // Font + audio.
     let font = fonts.add(Font::try_from_bytes(FONT_BYTES.to_vec()).expect("valid font"));
-    commands.insert_resource(UiFont(font.clone()));
     let assets = build_audio_assets(&mut sources);
     commands.spawn((
         AudioPlayer::new(assets.music.clone()),
@@ -245,9 +332,121 @@ fn setup(
     build_hud(&mut commands, &font);
 }
 
+/// The pistol the player sees, in the lower right of the view. Forward is -Z.
+fn spawn_pistol(
+    camera: &mut ChildSpawnerCommands,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+) {
+    let mut paint = |r, g, b| materials.add(Color::srgb(r, g, b));
+    let steel = paint(0.24, 0.25, 0.28);
+    let frame = paint(0.10, 0.10, 0.11);
+    let sight = paint(0.95, 0.45, 0.15);
+    let skin = paint(0.74, 0.56, 0.43);
+    let sleeve = paint(0.23, 0.30, 0.24);
+    let flash = materials.add(StandardMaterial {
+        base_color: Color::srgb(1.0, 0.88, 0.45),
+        unlit: true,
+        ..default()
+    });
+    let mut part = |parent: &mut ChildSpawnerCommands, mat: &Handle<StandardMaterial>, pos: [f32; 3], size: [f32; 3], pitch: f32, yaw: f32| {
+        parent.spawn((
+            Mesh3d(meshes.add(Cuboid::from_size(size.into()))),
+            MeshMaterial3d(mat.clone()),
+            Transform::from_translation(pos.into())
+                .with_rotation(Quat::from_euler(EulerRot::YXZ, yaw, pitch, 0.0)),
+            NotShadowCaster,
+        ));
+    };
+
+    camera
+        .spawn((
+            Transform::from_translation(PISTOL_REST),
+            Visibility::default(),
+            Pistol { shots: 0, kick: 0.0 },
+        ))
+        .with_children(|p| {
+            // The slide moves on its own when the pistol fires.
+            p.spawn((Transform::default(), Visibility::default(), PistolSlide))
+                .with_children(|p| {
+                    part(p, &steel, [0.0, 0.030, -0.02], [0.036, 0.036, 0.24], 0.0, 0.0);
+                    part(p, &sight, [0.0, 0.054, -0.13], [0.006, 0.012, 0.010], 0.0, 0.0);
+                    part(p, &frame, [-0.011, 0.054, 0.09], [0.008, 0.012, 0.010], 0.0, 0.0);
+                    part(p, &frame, [0.011, 0.054, 0.09], [0.008, 0.012, 0.010], 0.0, 0.0);
+                    for i in 0..4 {
+                        part(p, &frame, [0.0, 0.030, 0.085 - i as f32 * 0.012], [0.038, 0.028, 0.004], 0.0, 0.0);
+                    }
+                });
+            // Frame, grip, trigger guard and trigger.
+            part(p, &frame, [0.0, 0.004, -0.02], [0.032, 0.020, 0.22], 0.0, 0.0);
+            part(p, &frame, [0.0, -0.055, 0.065], [0.034, 0.125, 0.052], -0.24, 0.0);
+            part(p, &frame, [0.0, -0.036, -0.010], [0.010, 0.006, 0.065], 0.0, 0.0);
+            part(p, &frame, [0.0, -0.020, -0.042], [0.010, 0.036, 0.006], 0.0, 0.0);
+            part(p, &steel, [0.0, -0.018, -0.004], [0.006, 0.024, 0.006], 0.2, 0.0);
+            // Hands and sleeves.
+            part(p, &skin, [0.012, -0.060, 0.070], [0.058, 0.085, 0.070], -0.24, 0.0);
+            part(p, &skin, [-0.026, -0.066, 0.050], [0.036, 0.075, 0.080], -0.24, 0.0);
+            part(p, &sleeve, [0.045, -0.125, 0.205], [0.075, 0.080, 0.240], 0.38, 0.21);
+            part(p, &sleeve, [-0.085, -0.130, 0.185], [0.075, 0.080, 0.260], 0.38, -0.42);
+        })
+        .with_child((
+            Mesh3d(meshes.add(Sphere::new(0.5))),
+            MeshMaterial3d(flash),
+            Transform::from_xyz(0.0, 0.030, -0.20).with_scale(Vec3::new(0.05, 0.05, 0.11)),
+            Visibility::Hidden,
+            NotShadowCaster,
+            PistolFlash,
+        ));
+}
+
+/// Kick for each shot, and a dip out of view and back while reloading.
+#[allow(clippy::type_complexity)]
+fn animate_pistol(
+    time: Res<Time>,
+    m: Res<Match>,
+    mut pistol: Query<(&mut Pistol, &mut Transform), Without<PistolSlide>>,
+    mut slide: Query<&mut Transform, With<PistolSlide>>,
+    mut flash: Query<&mut Visibility, With<PistolFlash>>,
+) {
+    let Ok((mut pistol, mut tf)) = pistol.single_mut() else { return };
+    pistol.kick = (pistol.kick - time.delta_secs() * 7.0).max(0.0);
+    if pistol.shots != m.shots {
+        if m.shots > pistol.shots {
+            pistol.kick = 1.0;
+        }
+        pistol.shots = m.shots;
+    }
+    let kick = pistol.kick;
+    let dip = if m.reloading {
+        ((1.0 - m.reload_left / RELOAD_TIME) * PI).sin().max(0.0)
+    } else {
+        0.0
+    };
+    tf.translation = PISTOL_REST + Vec3::new(0.0, 0.012 * kick - 0.16 * dip, 0.045 * kick);
+    tf.rotation = Quat::from_euler(EulerRot::YXZ, 0.05, 0.16 * kick - 0.5 * dip, 0.25 * dip);
+    if let Ok(mut slide) = slide.single_mut() {
+        slide.translation.z = 0.045 * kick;
+    }
+    if let Ok(mut flash) = flash.single_mut() {
+        *flash = if kick > 0.7 { Visibility::Inherited } else { Visibility::Hidden };
+    }
+}
+
 // ---------------------------------------------------------------------------
 // HUD construction
 // ---------------------------------------------------------------------------
+
+/// Keep the corner readouts and thumb controls at the edges of any screen shape.
+fn place_hud(camera: Query<&Projection, With<HudCam>>, mut items: Query<(&FromEdge, &mut Transform)>) {
+    let Ok(Projection::Orthographic(view)) = camera.single() else { return };
+    let half_width = view.area.half_size().x;
+    for (edge, mut tf) in &mut items {
+        let x = edge.side * (half_width - edge.inset);
+        if tf.translation.x != x {
+            tf.translation.x = x;
+        }
+    }
+}
 
 fn text_font(font: &Handle<Font>, size: f32) -> TextFont {
     TextFont {
@@ -273,6 +472,7 @@ fn hud_text(
         text_font(font, size),
         TextColor(color),
         Transform::from_xyz(x, y, 10.0),
+        HudText(size),
         marker,
     ));
 }
@@ -292,26 +492,37 @@ fn hud_sprite(commands: &mut Commands, color: Color, size: Vec2, pos: Vec2, z: f
 fn build_hud(commands: &mut Commands, font: &Handle<Font>) {
     let gold = Color::srgb(0.95, 0.85, 0.4);
     hud_text(commands, font, "0.00s", 38.0, gold, 0.0, 392.0, HudLabel(HudKind::Time));
-    hud_text(commands, font, "Shots: 0", 22.0, Color::WHITE, -510.0, 392.0, HudLabel(HudKind::Shots));
-    hud_text(commands, font, "", 22.0, Color::WHITE, 510.0, 392.0, HudLabel(HudKind::Remain));
+    let left = |inset| (Anchor::CENTER_LEFT, FromEdge { side: -1.0, inset });
+    let right = |inset| (Anchor::CENTER_RIGHT, FromEdge { side: 1.0, inset });
+    hud_text(commands, font, "Shots: 0", 22.0, Color::WHITE, 0.0, 392.0, (HudLabel(HudKind::Shots), left(28.0)));
+    hud_text(commands, font, "", 22.0, Color::WHITE, 0.0, 392.0, (HudLabel(HudKind::Remain), right(28.0)));
     hud_text(commands, font, "", 21.0, Color::srgb(1.0, 0.96, 0.8), 0.0, 352.0, HudLabel(HudKind::Status));
-    hud_text(commands, font, "", 26.0, Color::srgb(1.0, 0.93, 0.6), 250.0, -250.0, HudLabel(HudKind::Ammo));
+    hud_text(commands, font, "", 26.0, Color::srgb(1.0, 0.93, 0.6), 0.0, 350.0, (HudLabel(HudKind::Ammo), right(28.0)));
+    hud_text(commands, font, "", 44.0, gold, 0.0, 130.0, Prompt);
 
     // Crosshair (two thin bars).
     hud_sprite(commands, Color::srgb(0.95, 0.95, 0.95), Vec2::new(26.0, 3.0), Vec2::ZERO, 10.0, ());
     hud_sprite(commands, Color::srgb(0.95, 0.95, 0.95), Vec2::new(3.0, 26.0), Vec2::ZERO, 10.0, ());
 
     // Health bar (top-left; shown only on stages with enemies).
-    hud_sprite(commands, Color::srgba(0.0, 0.0, 0.0, 0.5), Vec2::new(HEALTH_W + 8.0, 34.0), HEALTH_POS, 8.0, HealthBack);
+    hud_sprite(
+        commands,
+        Color::srgba(0.0, 0.0, 0.0, 0.5),
+        Vec2::new(HEALTH_W + 8.0, 34.0),
+        Vec2::new(0.0, HEALTH_Y),
+        8.0,
+        (HealthBack, left(24.0)),
+    );
     commands.spawn((
         Sprite {
             color: Color::srgb(0.3, 0.8, 0.35),
             custom_size: Some(Vec2::new(HEALTH_W, 26.0)),
             ..default()
         },
-        Transform::from_xyz(HEALTH_POS.x, HEALTH_POS.y, 8.5),
+        Transform::from_xyz(0.0, HEALTH_Y, 8.5),
         Visibility::Hidden,
         HealthFill,
+        left(28.0),
     ));
 
     // Full-screen damage vignette (alpha driven by hits).
@@ -329,33 +540,25 @@ fn build_hud(commands: &mut Commands, font: &Handle<Font>) {
     spawn_button(commands, font, Btn::Ready, Vec2::new(MATCH_BTN_XS[0], MATCH_BTN_Y), Vec2::new(BTN_W, BTN_H));
     spawn_button(commands, font, Btn::Stop, Vec2::new(MATCH_BTN_XS[1], MATCH_BTN_Y), Vec2::new(BTN_W, BTN_H));
     spawn_button(commands, font, Btn::Next, Vec2::new(MATCH_BTN_XS[2], MATCH_BTN_Y), Vec2::new(BTN_W, BTN_H));
-    // FIRE button + RELOAD button (above it).
-    spawn_button(commands, font, Btn::Fire, FIRE_POS, Vec2::new(FIRE_R * 2.0, FIRE_R * 2.0));
-    spawn_button(commands, font, Btn::Reload, Vec2::new(FIRE_POS.x, -110.0), Vec2::new(190.0, 54.0));
+    // FIRE button + RELOAD button (above it), under the right thumb.
+    let thumb = |side| FromEdge { side, inset: 60.0 + FIRE_R };
+    spawn_button(commands, font, Btn::Fire, Vec2::new(0.0, FIRE_Y), Vec2::splat(FIRE_R * 2.0)).insert(thumb(1.0));
+    spawn_button(commands, font, Btn::Reload, Vec2::new(0.0, -92.0), Vec2::new(190.0, 92.0)).insert(thumb(1.0));
 
     // Move joystick (hidden until touched).
-    hud_sprite(commands, Color::srgba(1.0, 1.0, 1.0, 0.12), Vec2::splat(JOY_R * 2.0), JOY_CENTER, 9.0, JoyBase);
-    hud_sprite(commands, Color::srgba(1.0, 1.0, 1.0, 0.28), Vec2::splat(70.0), JOY_CENTER, 9.5, JoyKnob);
+    hud_sprite(commands, Color::srgba(1.0, 1.0, 1.0, 0.12), Vec2::splat(JOY_R * 2.0), Vec2::new(0.0, FIRE_Y), 9.0, (JoyBase, thumb(-1.0)));
+    hud_sprite(commands, Color::srgba(1.0, 1.0, 1.0, 0.28), Vec2::splat(70.0), Vec2::new(0.0, FIRE_Y), 9.5, JoyKnob);
 
-    hud_text(
-        commands,
-        font,
-        "Move: left thumb   Look: drag right   FIRE to shoot   RELOAD when low   (Space=ready/stop, R=reload, N=next)",
-        15.0,
-        Color::srgb(0.85, 0.88, 0.85),
-        0.0,
-        -405.0,
-        (),
-    );
+    hud_text(commands, font, "", 17.0, Color::srgb(0.95, 0.96, 0.95), 0.0, -400.0, Hint);
 
     // Results overlay (hidden until a stage is scored).
     commands.spawn((
         Sprite {
-            color: Color::srgba(0.0, 0.0, 0.0, 0.62),
-            custom_size: Some(Vec2::new(900.0, 470.0)),
+            color: Color::srgba(0.05, 0.055, 0.065, 0.88),
+            custom_size: Some(Vec2::new(900.0, 440.0)),
             ..default()
         },
-        Transform::from_xyz(0.0, 30.0, 11.0),
+        Transform::from_xyz(0.0, -24.0, 11.0),
         Visibility::Hidden,
         ResultPanel,
     ));
@@ -363,46 +566,112 @@ fn build_hud(commands: &mut Commands, font: &Handle<Font>) {
         Text2d::new(""),
         text_font(font, 26.0),
         TextColor(Color::WHITE),
-        Transform::from_xyz(0.0, 30.0, 12.0),
+        Transform::from_xyz(0.0, -24.0, 12.0),
         Visibility::Hidden,
         ResultText,
     ));
 }
 
-fn spawn_button(commands: &mut Commands, font: &Handle<Font>, kind: Btn, pos: Vec2, size: Vec2) {
-    commands
-        .spawn((
+fn spawn_button<'a>(
+    commands: &'a mut Commands,
+    font: &Handle<Font>,
+    kind: Btn,
+    pos: Vec2,
+    size: Vec2,
+) -> EntityCommands<'a> {
+    let mut button = commands.spawn((
             Sprite {
                 color: Color::srgb(0.3, 0.3, 0.35),
                 custom_size: Some(size),
                 ..default()
             },
             Transform::from_xyz(pos.x, pos.y, 9.0),
+            Visibility::Hidden,
+            TouchOnly,
             kind,
-        ))
-        .with_children(|p| {
+        ));
+    button.with_children(|p| {
             p.spawn((
                 Text2d::new(""),
                 BtnLabel(kind),
-                text_font(font, if kind == Btn::Fire { 26.0 } else { 19.0 }),
+                text_font(font, if kind == Btn::Fire { 44.0 } else { 34.0 }),
                 TextColor(Color::WHITE),
                 Transform::from_xyz(0.0, 0.0, 1.0),
             ));
         });
+    button
 }
 
 // ---------------------------------------------------------------------------
 // Input
 // ---------------------------------------------------------------------------
 
+/// A browser takes the mouse back whenever the player presses Esc.
+#[cfg(target_arch = "wasm32")]
+fn mouse_was_released() -> bool {
+    web_sys::window()
+        .and_then(|w| w.document())
+        .is_some_and(|d| d.pointer_lock_element().is_none())
+}
+#[cfg(not(target_arch = "wasm32"))]
+fn mouse_was_released() -> bool {
+    false
+}
+
+/// Whether to expect fingers before the player has touched anything.
+#[cfg(target_arch = "wasm32")]
+fn starts_with_touch() -> bool {
+    web_sys::window()
+        .and_then(|w| w.match_media("(hover: none) and (pointer: coarse)").ok().flatten())
+        .is_some_and(|query| query.matches())
+}
+#[cfg(not(target_arch = "wasm32"))]
+fn starts_with_touch() -> bool {
+    cfg!(target_os = "android")
+}
+
+/// Clicking takes the mouse for aiming; Esc gives it back.
+fn hold_mouse(
+    time: Res<Time>,
+    keys: Res<ButtonInput<KeyCode>>,
+    mouse: Res<ButtonInput<MouseButton>>,
+    touches: Res<Touches>,
+    mut cursor: Query<&mut CursorOptions>,
+    mut hands: ResMut<Hands>,
+    mut m: ResMut<Match>,
+) {
+    let Ok(mut cursor) = cursor.single_mut() else { return };
+    if touches.any_just_pressed() {
+        hands.touch = true;
+    }
+    hands.asked += time.delta_secs();
+    if hands.aiming {
+        if keys.just_pressed(KeyCode::Escape) || (hands.asked > 1.0 && mouse_was_released()) {
+            hands.aiming = false;
+            cursor.grab_mode = CursorGrabMode::None;
+            cursor.visible = true;
+        }
+    } else if mouse.just_pressed(MouseButton::Left) {
+        hands.touch = false;
+        hands.aiming = true;
+        hands.asked = 0.0;
+        cursor.grab_mode = CursorGrabMode::Locked;
+        cursor.visible = false;
+        if m.phase == Phase::Idle {
+            m.make_ready();
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn gather_input(
     keys: Res<ButtonInput<KeyCode>>,
     mouse: Res<ButtonInput<MouseButton>>,
     mouse_motion: Res<AccumulatedMouseMotion>,
     touches: Res<Touches>,
-    windows: Query<&Window>,
+    hands: Res<Hands>,
     hud_cam: Query<(&Camera, &GlobalTransform), With<HudCam>>,
-    buttons: Query<(&Btn, &Transform, &Sprite)>,
+    buttons: Query<(&Btn, &Transform, &Sprite, &Visibility)>,
     mut controls: ResMut<Controls>,
     mut pad: ResMut<TouchPad>,
     mut m: ResMut<Match>,
@@ -426,18 +695,19 @@ fn gather_input(
     if mv != Vec2::ZERO {
         controls.move_vec = mv.normalize();
     }
-    if mouse_motion.delta != Vec2::ZERO {
+    // `asked` is 0 for the click that took the mouse, which shouldn't also fire.
+    let aiming = hands.aiming && hands.asked > 0.0;
+    if aiming {
         controls.look += Vec2::new(-mouse_motion.delta.x, -mouse_motion.delta.y) * 0.0022;
     }
-    if mouse.just_pressed(MouseButton::Left) {
+    if aiming && mouse.just_pressed(MouseButton::Left) {
         controls.fire = true;
     }
     if keys.just_pressed(KeyCode::Space) {
-        match m.phase {
-            Phase::Running => m.stop(),
-            Phase::Idle | Phase::Scored => m.make_ready(),
-            _ => {}
-        }
+        m.make_ready();
+    }
+    if keys.just_pressed(KeyCode::Enter) {
+        m.stop();
     }
     if keys.just_pressed(KeyCode::KeyR) {
         m.reload();
@@ -447,14 +717,14 @@ fn gather_input(
     }
 
     // ---- Touch ----
-    let (Ok(window), Ok((cam, cam_tf))) = (windows.single(), hud_cam.single()) else {
-        return;
-    };
+    let Ok((cam, cam_tf)) = hud_cam.single() else { return };
     let to_world = |p: Vec2| cam.viewport_to_world_2d(cam_tf, p).ok();
-    let _ = window;
 
     let hit_button = |world: Vec2| -> Option<Btn> {
-        for (btn, tf, sprite) in &buttons {
+        for (btn, tf, sprite, shown) in &buttons {
+            if *shown == Visibility::Hidden {
+                continue;
+            }
             let c = tf.translation.truncate();
             let half = sprite.custom_size.unwrap_or(Vec2::new(BTN_W, BTN_H)) * 0.5;
             if (world.x - c.x).abs() <= half.x && (world.y - c.y).abs() <= half.y {
@@ -476,6 +746,9 @@ fn gather_input(
                 _ => {}
             }
             continue;
+        }
+        if m.phase == Phase::Idle {
+            m.make_ready();
         }
         // Otherwise: left half = move stick, right half = look.
         if world.x < 0.0 && pad.move_id.is_none() {
@@ -568,7 +841,7 @@ fn fire_system(
                 unlit: true,
                 ..default()
             })),
-            Transform::from_translation(res.point + Vec3::new(0.0, 0.0, 0.03)),
+            Transform::from_translation(res.point + Vec3::new(0.0, 0.0, 0.034)),
             Hole,
         ));
     }
@@ -611,11 +884,15 @@ fn spawn_targets(
         commands.entity(e).despawn();
     }
 
-    let tan_d = materials.add(Color::srgb(0.80, 0.67, 0.46));
-    let tan_c = materials.add(Color::srgb(0.70, 0.55, 0.35));
-    let tan_a = materials.add(Color::srgb(0.60, 0.45, 0.28));
-    let steel_mat = materials.add(Color::srgb(0.74, 0.76, 0.80));
-    let post_mat = materials.add(Color::srgb(0.2, 0.2, 0.22));
+    // The three printed zones from the outside in, plain and finished.
+    let zones = [
+        (Color::srgb(0.80, 0.67, 0.46), Color::srgb(0.27, 0.62, 0.34)),
+        (Color::srgb(0.70, 0.55, 0.35), Color::srgb(0.22, 0.55, 0.29)),
+        (Color::srgb(0.60, 0.45, 0.28), Color::srgb(0.17, 0.47, 0.24)),
+    ]
+    .map(|(plain, done)| (materials.add(plain), materials.add(done)));
+    let steel_mat = materials.add(Color::srgb(0.50, 0.56, 0.64));
+    let post_mat = materials.add(Color::srgb(0.30, 0.22, 0.15));
     let white = materials.add(Color::srgb(0.92, 0.92, 0.9));
     let red = materials.add(Color::srgb(0.6, 0.15, 0.15));
 
@@ -624,13 +901,34 @@ fn spawn_targets(
             TKind::Paper => {
                 let w = t.hw * 2.0;
                 let h = t.hh * 2.0;
-                spawn_quad(&mut commands, &mut meshes, &tan_d, t.center, w, h, 0.04);
-                spawn_quad(&mut commands, &mut meshes, &tan_c, t.center + Vec3::Z * 0.01, w * 0.7, h * 0.7, 0.03);
-                spawn_quad(&mut commands, &mut meshes, &tan_a, t.center + Vec3::Z * 0.02, w * 0.34, h * 0.34, 0.03);
+                spawn_quad(&mut commands, &mut meshes, &post_mat, Vec3::new(t.center.x, t.center.y / 2.0, t.center.z - 0.05), 0.05, t.center.y, 0.05);
+                for (n, (plain, done)) in zones.iter().enumerate() {
+                    let scale = [1.0, 0.7, 0.34][n];
+                    commands.spawn((
+                        Mesh3d(meshes.add(Cuboid::new(w * scale, h * scale, 0.03))),
+                        MeshMaterial3d(plain.clone()),
+                        Transform::from_translation(t.center + Vec3::Z * 0.01 * n as f32),
+                        PaperZone { target: i, plain: plain.clone(), done: done.clone() },
+                        TargetEntity,
+                    ));
+                }
+                // two strokes that make a check mark
+                for (x, y, length, turn) in [(-0.17, -0.09, 0.30, -0.75), (0.10, 0.03, 0.56, 0.75)] {
+                    commands.spawn((
+                        Mesh3d(meshes.add(Cuboid::new(w * length, 0.05, 0.01))),
+                        MeshMaterial3d(white.clone()),
+                        Transform::from_translation(t.center + Vec3::new(w * x, w * y, 0.045))
+                            .with_rotation(Quat::from_rotation_z(turn)),
+                        Visibility::Hidden,
+                        DoneMark(i),
+                        TargetEntity,
+                    ));
+                }
             }
             TKind::NoShoot => {
                 let w = t.hw * 2.0;
                 let h = t.hh * 2.0;
+                spawn_quad(&mut commands, &mut meshes, &post_mat, Vec3::new(t.center.x, t.center.y / 2.0, t.center.z - 0.05), 0.05, t.center.y, 0.05);
                 spawn_quad(&mut commands, &mut meshes, &red, t.center, w + 0.06, h + 0.06, 0.03);
                 spawn_quad(&mut commands, &mut meshes, &white, t.center + Vec3::Z * 0.01, w, h, 0.04);
             }
@@ -660,7 +958,7 @@ fn spawn_targets(
     m.rebuild = false;
 }
 
-/// Build a wild-west outlaw from primitive meshes (root at the feet).
+/// Build a gunman from primitive meshes (root at the feet).
 fn spawn_enemy(
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
@@ -669,11 +967,12 @@ fn spawn_enemy(
     center: Vec3, // torso centre
 ) {
     let skin = materials.add(Color::srgb(0.74, 0.56, 0.43));
-    let trousers = materials.add(Color::srgb(0.28, 0.24, 0.20));
-    let straw = materials.add(Color::srgb(0.82, 0.69, 0.42));
-    let dark = materials.add(Color::srgb(0.11, 0.09, 0.08));
-    let serape = materials.add(SERAPE); // unique per enemy → tintable on hit
-    let arm_mat = materials.add(SERAPE);
+    let trousers = materials.add(Color::srgb(0.30, 0.28, 0.25));
+    let navy = materials.add(Color::srgb(0.10, 0.15, 0.28));
+    let zip = materials.add(Color::srgb(0.60, 0.60, 0.62));
+    let dark = materials.add(Color::srgb(0.08, 0.08, 0.09));
+    let torso = materials.add(JACKET); // unique per enemy → tintable on hit
+    let jacket = materials.add(JACKET);
     let flash_mat = materials.add(StandardMaterial {
         base_color: Color::srgb(1.0, 0.85, 0.4),
         emissive: LinearRgba::rgb(3.0, 2.4, 0.9),
@@ -681,7 +980,6 @@ fn spawn_enemy(
         ..default()
     });
 
-    let mesh = |m: &mut Assets<Mesh>, c: Cuboid| Mesh3d(m.add(c));
     commands
         .spawn((
             Transform::from_xyz(center.x, 0.0, center.z),
@@ -692,42 +990,53 @@ fn spawn_enemy(
             // torso (hit zone, tintable)
             p.spawn((
                 Mesh3d(meshes.add(Cuboid::new(0.5, 0.7, 0.3))),
-                MeshMaterial3d(serape),
+                MeshMaterial3d(torso),
                 Transform::from_xyz(0.0, 1.02, 0.0),
                 EnemyTorso(idx),
             ));
-            // head
+            // head, and a ball cap
             p.spawn((
                 Mesh3d(meshes.add(Sphere::new(0.17))),
-                MeshMaterial3d(skin),
+                MeshMaterial3d(skin.clone()),
                 Transform::from_xyz(0.0, 1.55, 0.0),
             ));
-            // legs + arms
-            p.spawn((mesh(meshes, Cuboid::new(0.18, 0.66, 0.22)), MeshMaterial3d(trousers.clone()), Transform::from_xyz(-0.13, 0.33, 0.0)));
-            p.spawn((mesh(meshes, Cuboid::new(0.18, 0.66, 0.22)), MeshMaterial3d(trousers), Transform::from_xyz(0.13, 0.33, 0.0)));
-            p.spawn((mesh(meshes, Cuboid::new(0.14, 0.55, 0.16)), MeshMaterial3d(arm_mat.clone()), Transform::from_xyz(-0.34, 1.05, 0.0)));
-            p.spawn((mesh(meshes, Cuboid::new(0.14, 0.5, 0.16)), MeshMaterial3d(arm_mat), Transform::from_xyz(0.32, 1.0, 0.16)));
-            // serape stripes + belt + mustache (decor)
-            p.spawn((mesh(meshes, Cuboid::new(0.5, 0.06, 0.02)), MeshMaterial3d(materials.add(Color::srgb(0.92, 0.85, 0.55))), Transform::from_xyz(0.0, 1.16, 0.16)));
-            p.spawn((mesh(meshes, Cuboid::new(0.5, 0.05, 0.02)), MeshMaterial3d(materials.add(Color::srgb(0.85, 0.72, 0.3))), Transform::from_xyz(0.0, 1.04, 0.16)));
-            p.spawn((mesh(meshes, Cuboid::new(0.54, 0.08, 0.34)), MeshMaterial3d(dark.clone()), Transform::from_xyz(0.0, 0.66, 0.0)));
-            p.spawn((mesh(meshes, Cuboid::new(0.18, 0.04, 0.04)), MeshMaterial3d(dark.clone()), Transform::from_xyz(0.0, 1.49, 0.165)));
-            // sombrero: brim + crown
-            p.spawn((Mesh3d(meshes.add(Cylinder::new(0.5, 0.04))), MeshMaterial3d(straw.clone()), Transform::from_xyz(0.0, 1.73, 0.0)));
-            p.spawn((Mesh3d(meshes.add(Cylinder::new(0.2, 0.16))), MeshMaterial3d(straw), Transform::from_xyz(0.0, 1.82, 0.0)));
-            // revolver + muzzle flash (toward +Z, the player)
-            p.spawn((mesh(meshes, Cuboid::new(0.06, 0.1, 0.26)), MeshMaterial3d(dark), Transform::from_xyz(0.31, 1.0, 0.32)));
+            p.spawn((
+                Mesh3d(meshes.add(Sphere::new(0.18))),
+                MeshMaterial3d(navy.clone()),
+                Transform::from_xyz(0.0, 1.63, -0.01).with_scale(Vec3::new(1.0, 0.72, 1.0)),
+            ));
+            // boxes: material, position, size (toward +Z is toward the player)
+            for (mat, pos, size) in [
+                (&navy, [0.0, 1.63, 0.22], [0.24, 0.02, 0.18]),        // cap bill
+                (&jacket, [0.0, 1.40, -0.01], [0.32, 0.10, 0.27]),     // collar
+                (&zip, [0.0, 1.04, 0.155], [0.02, 0.62, 0.01]),        // zip
+                (&dark, [0.0, 0.66, 0.0], [0.52, 0.07, 0.32]),         // belt
+                (&trousers, [-0.13, 0.33, 0.0], [0.18, 0.66, 0.22]),   // legs
+                (&trousers, [0.13, 0.33, 0.0], [0.18, 0.66, 0.22]),
+                (&dark, [-0.13, 0.05, 0.03], [0.20, 0.12, 0.30]),      // boots
+                (&dark, [0.13, 0.05, 0.03], [0.20, 0.12, 0.30]),
+                (&jacket, [-0.32, 1.05, 0.0], [0.14, 0.55, 0.18]),     // arms
+                (&jacket, [0.31, 1.00, 0.14], [0.14, 0.18, 0.46]),
+                (&skin, [0.31, 1.00, 0.40], [0.10, 0.12, 0.10]),       // hand
+                (&dark, [0.31, 1.05, 0.45], [0.05, 0.06, 0.24]),       // pistol
+            ] {
+                p.spawn((
+                    Mesh3d(meshes.add(Cuboid::from_size(size.into()))),
+                    MeshMaterial3d(mat.clone()),
+                    Transform::from_translation(pos.into()),
+                ));
+            }
             p.spawn((
                 Mesh3d(meshes.add(Cuboid::new(0.13, 0.13, 0.02))),
                 MeshMaterial3d(flash_mat),
-                Transform::from_xyz(0.31, 1.0, 0.5),
+                Transform::from_xyz(0.31, 1.05, 0.59),
                 Visibility::Hidden,
                 EnemyFlash(idx),
             ));
         });
 }
 
-/// Strafe the outlaws, topple the dead ones, flash their muzzles, tint on hit.
+/// Strafe the gunmen, topple the dead ones, flash their muzzles, tint on hit.
 #[allow(clippy::type_complexity)]
 fn sync_enemies(
     m: Res<Match>,
@@ -747,7 +1056,7 @@ fn sync_enemies(
             material.base_color = if e.hit_flash > 0.0 {
                 Color::srgb(0.95, 0.2, 0.15)
             } else {
-                SERAPE
+                JACKET
             };
         }
     }
@@ -776,6 +1085,24 @@ fn spawn_quad(
         Transform::from_translation(center),
         TargetEntity,
     ));
+}
+
+/// Turn paper green, with a check mark, once it has its two hits.
+fn sync_paper(
+    m: Res<Match>,
+    mut zones: Query<(&PaperZone, &mut MeshMaterial3d<StandardMaterial>)>,
+    mut marks: Query<(&DoneMark, &mut Visibility)>,
+) {
+    let done = |i: usize| m.targets.get(i).is_some_and(|t| t.satisfied());
+    for (zone, mut material) in &mut zones {
+        let want = if done(zone.target) { &zone.done } else { &zone.plain };
+        if material.0 != *want {
+            material.0 = want.clone();
+        }
+    }
+    for (mark, mut shown) in &mut marks {
+        shown.set_if_neq(if done(mark.0) { Visibility::Inherited } else { Visibility::Hidden });
+    }
 }
 
 /// Knocked-down steel tips back and drops.
@@ -808,6 +1135,8 @@ fn hud(
         Query<&mut Visibility, With<JoyBase>>,
         Query<(&mut Transform, &mut Visibility), With<JoyKnob>>,
     )>,
+    joy: Query<&Transform, (With<JoyBase>, Without<JoyKnob>)>,
+    hands: Res<Hands>,
     mut btn_sprites: Query<(&Btn, &mut Sprite)>,
 ) {
     let remaining = m.targets.iter().filter(|t| !t.satisfied()).count();
@@ -824,8 +1153,8 @@ fn hud(
             },
             HudKind::Status => m.status.clone(),
             HudKind::Ammo => match m.phase {
-                Phase::Running if m.reloading => "RELOADING…".into(),
-                Phase::Running if m.ammo == 0 => "RELOAD! (R)".into(),
+                Phase::Running if m.reloading => "Reloading…".into(),
+                Phase::Running if m.ammo == 0 => "Empty: reload".into(),
                 Phase::Running => format!("Ammo {} / {}", m.ammo, MAG_SIZE),
                 _ => String::new(),
             },
@@ -850,7 +1179,7 @@ fn hud(
     if let Ok((mut text, mut v)) = q.p2().single_mut() {
         *v = vis;
         if show {
-            text.0 = result_text(&m);
+            text.0 = result_text(&m, hands.touch);
         }
     }
     if let Ok(mut v) = q.p3().single_mut() {
@@ -865,48 +1194,93 @@ fn hud(
     }
     if let Ok((mut tf, mut v)) = q.p5().single_mut() {
         *v = jvis;
-        let knob = if active {
-            JOY_CENTER + (pad.move_world - pad.move_origin).clamp_length_max(JOY_R)
-        } else {
-            JOY_CENTER
-        };
+        let center = joy.single().map_or(Vec2::ZERO, |t| t.translation.truncate());
+        let push = if active { pad.move_world - pad.move_origin } else { Vec2::ZERO };
+        let knob = center + push.clamp_length_max(JOY_R);
         tf.translation.x = knob.x;
         tf.translation.y = knob.y;
     }
 }
 
-fn result_text(m: &Match) -> String {
+/// The big prompt, the controls line, and which buttons show.
+#[allow(clippy::type_complexity)]
+fn prompts(
+    m: Res<Match>,
+    hands: Res<Hands>,
+    mut texts: ParamSet<(Query<&mut Text2d, With<Prompt>>, Query<&mut Text2d, With<Hint>>)>,
+    mut fonts: Query<(&mut TextFont, &HudText)>,
+    mut buttons: Query<(&mut Visibility, Option<&Btn>), With<TouchOnly>>,
+) {
+    let prompt = match m.phase {
+        Phase::Idle if hands.touch => "Tap to start",
+        _ if hands.touch => "",
+        Phase::Idle if hands.aiming => "Press SPACE for the buzzer",
+        Phase::Idle => "Click to start",
+        Phase::Running if !hands.aiming => "Click to take the mouse back",
+        _ => "",
+    };
+    let hint = if hands.touch {
+        "Left side: move     Right side: look"
+    } else {
+        "WASD move     Mouse aim     Click fire     R reload     Enter stop early     Esc frees the mouse"
+    };
+    for mut text in &mut texts.p0() {
+        if text.0 != prompt {
+            text.0 = prompt.into();
+        }
+    }
+    for mut text in &mut texts.p1() {
+        if text.0 != hint {
+            text.0 = hint.into();
+        }
+    }
+    if hands.is_changed() {
+        for (mut font, text) in &mut fonts {
+            font.font_size = text.0 * if !hands.touch { 1.0 } else if text.0 < 20.0 { 1.9 } else { 1.3 };
+        }
+    }
+    let between_runs = matches!(m.phase, Phase::Idle | Phase::Scored);
+    for (mut shown, button) in &mut buttons {
+        let useful = match button {
+            Some(Btn::Ready | Btn::Next) => between_runs,
+            Some(Btn::Stop) => m.phase == Phase::Running,
+            _ => true,
+        };
+        shown.set_if_neq(if hands.touch && useful { Visibility::Visible } else { Visibility::Hidden });
+    }
+}
+
+fn result_text(m: &Match, touch: bool) -> String {
     if m.failed {
         let time = m.result.map(|r| r.time).unwrap_or(0.0);
         return format!(
-            "DOWNED\n\nThe outlaws got you at {:.2}s.\nUse the angles, put them down,\nthen clear the targets.\n\nTap MAKE READY to retry.",
-            time
+            "DOWNED\n\nThey got you at {:.2}s.\nPut them down first,\nthen clear the targets.\n\n{}",
+            time,
+            if touch { "Tap MAKE READY to retry." } else { "Press SPACE to retry." }
         );
     }
     let s = m.result.unwrap_or_default();
-    let title = if m.stage_num >= 2 { "OUTLAWS DOWN!" } else { "STAGE CLEAR" };
+    let next = if touch { "Tap NEXT STAGE to go on." } else { "N: next stage     SPACE: shoot it again" };
     format!(
-        "{}\n\nHits  A:{}  C:{}  D:{}\nMisses: {}    No-shoots: {}\nSteel: {}/{}\nPoints: {}    Time: {:.2}s\n\nHIT FACTOR  {:.2}\n\nNEXT STAGE \u{2192}",
-        title, s.a, s.c, s.d, s.mikes, s.ns, s.steel_down, s.steel_total, s.points, s.time, s.hit_factor
+        "STAGE {} {}\n\nHits  A:{}  C:{}  D:{}\nMisses: {}    No-shoots: {}\nSteel: {}/{}\nPoints: {}    Time: {:.2}s\n\nHIT FACTOR  {:.2}\n\n{}",
+        m.stage_num, if m.targets.iter().all(|t| t.satisfied()) { "CLEAR" } else { "RESULT" }, s.a, s.c, s.d, s.mikes, s.ns, s.steel_down, s.steel_total, s.points, s.time, s.hit_factor, next
     )
 }
 
-/// Health bar + damage vignette (only matters on stages with outlaws).
+/// Health bar + damage vignette (only matters on stages with gunmen).
 #[allow(clippy::type_complexity)]
 fn health_hud(
     m: Res<Match>,
-    mut fill: Query<(&mut Sprite, &mut Transform, &mut Visibility), With<HealthFill>>,
+    mut fill: Query<(&mut Sprite, &mut Visibility), With<HealthFill>>,
     mut back: Query<&mut Visibility, (With<HealthBack>, Without<HealthFill>)>,
     mut flash: Query<&mut Sprite, (With<DamageFlash>, Without<HealthFill>)>,
 ) {
     let show = !m.enemies.is_empty();
     let frac = (m.hp as f32 / m.max_hp.max(1) as f32).clamp(0.0, 1.0);
-    if let Ok((mut sprite, mut tf, mut vis)) = fill.single_mut() {
+    if let Ok((mut sprite, mut vis)) = fill.single_mut() {
         let w = (HEALTH_W * frac).max(0.001);
         sprite.custom_size = Some(Vec2::new(w, 26.0));
         sprite.color = Color::srgb(0.85 - 0.55 * frac, 0.2 + 0.6 * frac, 0.16 + 0.19 * frac);
-        // keep the bar's left edge fixed as it shrinks (sprite pivot is centred)
-        tf.translation.x = HEALTH_POS.x - HEALTH_W / 2.0 + w / 2.0;
         *vis = if show { Visibility::Visible } else { Visibility::Hidden };
     }
     if let Ok(mut vis) = back.single_mut() {

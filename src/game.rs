@@ -24,9 +24,9 @@ const NOSHOOTS: usize = 2;
 
 /// Rounds per magazine and how long a reload takes (counted against stage time).
 pub const MAG_SIZE: u32 = 10;
-const RELOAD_TIME: f32 = 1.8;
+pub const RELOAD_TIME: f32 = 1.8;
 
-// Wild-west outlaw enemies (Stage 2+). Torso is a vertical rectangle hit zone.
+// Gunmen (Stage 2+). Torso is a vertical rectangle hit zone.
 pub const ENEMY_HW: f32 = 0.34;
 pub const ENEMY_HH: f32 = 0.52;
 pub const ENEMY_Y: f32 = 1.05; // torso centre height
@@ -38,7 +38,7 @@ const ENEMY_DAMAGE: i32 = 14;
 const ENEMY_HIT_CHANCE: f32 = 0.5;
 pub const PLAYER_HP: i32 = 100;
 
-/// A wild-west outlaw: strafes across the bay (moving target) and fires back.
+/// A gunman: strafes across the bay (moving target) and fires back.
 #[derive(Clone)]
 pub struct Enemy {
     pub center: Vec3, // torso centre; x strafes, z fixed
@@ -79,7 +79,7 @@ impl Enemy {
         self.fall = 0.0;
     }
 
-    /// Ray vs the outlaw's vertical torso rectangle (faces the shooter, +Z).
+    /// Ray vs the gunman's vertical torso rectangle (faces the shooter, +Z).
     fn ray_hit(&self, origin: Vec3, dir: Vec3) -> Option<(f32, Vec3)> {
         if !self.alive || dir.z >= -1.0e-4 {
             return None;
@@ -252,7 +252,7 @@ impl Match {
             shots: 0,
             stage_num: 1,
             result: None,
-            status: "MAKE READY, wait for the buzzer, then move and shoot.".into(),
+            status: "Wait for the buzzer, then move and shoot.".into(),
             ammo: MAG_SIZE,
             reloading: false,
             reload_left: 0.0,
@@ -283,9 +283,9 @@ impl Match {
         self.elapsed = 0.0;
         self.shots = 0;
         self.status = if self.stage_num >= 2 {
-            "Stage 2 — outlaws downrange! MAKE READY.".into()
+            "The gunmen shoot back.".into()
         } else {
-            "New stage. MAKE READY.".into()
+            "".into()
         };
         self.rebuild = true;
     }
@@ -313,7 +313,7 @@ impl Match {
         self.reload_left = 0.0;
         self.wait_left = rand::thread_rng().gen_range(1.5..3.5);
         self.phase = Phase::Waiting;
-        self.status = "Stand by…".into();
+        self.status = String::new();
         self.clear_marks = true;
     }
 
@@ -351,7 +351,7 @@ impl Match {
         }
     }
 
-    /// Move the outlaws and let them shoot back; may down the player.
+    /// Move the gunmen and let them shoot back; may down the player.
     fn tick_enemies(&mut self, dt: f32) {
         self.damage_flash = (self.damage_flash - dt).max(0.0);
         let mut rng = rand::thread_rng();
@@ -411,7 +411,7 @@ impl Match {
             ..Default::default()
         });
         self.phase = Phase::Scored;
-        self.status = "DOWNED — the outlaws got you.".into();
+        self.status = "".into();
         self.pending.push(Sfx::Penalty);
     }
 
@@ -450,7 +450,7 @@ impl Match {
                 }
             }
         }
-        // Nearest outlaw hit.
+        // Nearest gunman hit.
         let mut ebest: Option<(usize, f32, Vec3)> = None;
         for (i, e) in self.enemies.iter().enumerate() {
             if let Some((dist, pt)) = e.ray_hit(origin, dir) {
@@ -562,7 +562,7 @@ impl Match {
 }
 
 /// A random downrange stage. Stage 1 is paper/steel/no-shoot only; Stage 2+
-/// adds wild-west outlaws (and keeps the targets shallow so the outlaws, set
+/// adds gunmen (and keeps the targets shallow so the gunmen, set
 /// further back, read clearly).
 fn build_stage(stage: u32) -> (Vec<Target>, Vec<Enemy>) {
     let mut rng = rand::thread_rng();
