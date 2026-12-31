@@ -20,7 +20,8 @@ use bevy::prelude::*;
 use bevy::sprite::Anchor;
 use bevy::window::{CursorGrabMode, CursorOptions};
 use game::{MAG_SIZE, Match, Phase, RELOAD_TIME, TKind};
-use std::f32::consts::PI;
+use rand::Rng;
+use std::f32::consts::{PI, TAU};
 
 const EYE_H: f32 = 1.6;
 const MOVE_SPEED: f32 = 4.2;
@@ -110,6 +111,13 @@ struct PistolSlide;
 struct PistolFlash;
 
 const PISTOL_REST: Vec3 = Vec3::new(0.16, -0.17, -0.48);
+/// Where the pistol sits while aiming: the tops of its sights level with the eye.
+const PISTOL_AIMED: Vec3 = Vec3::new(0.0, -0.060, -0.42);
+const FIELD_OF_VIEW: f32 = 60.0; // degrees, top to bottom
+const HIP_SPREAD: f32 = 0.007; // radians a shot can stray without the sights; none with them
+const AIM_ZOOM: f32 = 1.35;
+const AIM_TIME: f32 = 0.14; // seconds to bring the sights up
+const TAP_TIME: f32 = 0.25; // a shorter right click switches aiming on or off
 const JACKET: Color = Color::srgb(0.17, 0.19, 0.22);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -161,6 +169,29 @@ struct Hands {
     asked: f32,
 }
 
+/// Aiming down the pistol's sights. Hold the right button, or click it to switch
+/// aiming on and off (a trackpad can't hold the right button and click the left one).
+#[derive(Resource, Default)]
+struct Sights {
+    up: bool,
+    was_up: bool,
+    held: f32,
+    amount: f32, // 0 at the hip .. 1 at the eye
+}
+
+impl Sights {
+    fn eased(&self) -> f32 {
+        self.amount * self.amount * (3.0 - 2.0 * self.amount)
+    }
+    /// How much closer things look right now.
+    fn zoom(&self) -> f32 {
+        1.0 + (AIM_ZOOM - 1.0) * self.eased()
+    }
+}
+
+#[derive(Component)]
+struct Crosshair;
+
 /// Tracks which touches drive the move stick and the look drag.
 #[derive(Resource, Default)]
 struct TouchPad {
@@ -197,6 +228,7 @@ pub fn main() {
         .insert_resource(Match::new())
         .init_resource::<Controls>()
         .init_resource::<TouchPad>()
+        .init_resource::<Sights>()
         .insert_resource(Hands { touch: starts_with_touch(), ..default() })
         .add_systems(Startup, setup)
         .add_systems(
@@ -204,6 +236,7 @@ pub fn main() {
             (
                 place_hud,
                 hold_mouse,
+                raise_sights,
                 gather_input,
                 apply_look_move,
                 fire_system,
@@ -239,7 +272,7 @@ fn setup(
         },
         Tonemapping::None,
         Projection::Perspective(PerspectiveProjection {
-            fov: 60f32.to_radians(),
+            fov: FIELD_OF_VIEW.to_radians(),
             ..default()
         }),
         AmbientLight {
@@ -404,6 +437,7 @@ fn spawn_pistol(
 fn animate_pistol(
     time: Res<Time>,
     m: Res<Match>,
+    sights: Res<Sights>,
     mut pistol: Query<(&mut Pistol, &mut Transform), Without<PistolSlide>>,
     mut slide: Query<&mut Transform, With<PistolSlide>>,
     mut flash: Query<&mut Visibility, With<PistolFlash>>,
@@ -422,8 +456,11 @@ fn animate_pistol(
     } else {
         0.0
     };
-    tf.translation = PISTOL_REST + Vec3::new(0.0, 0.012 * kick - 0.16 * dip, 0.045 * kick);
-    tf.rotation = Quat::from_euler(EulerRot::YXZ, 0.05, 0.16 * kick - 0.5 * dip, 0.25 * dip);
+    let aim = sights.eased();
+    let hip = 1.0 - aim;
+    tf.translation = PISTOL_REST.lerp(PISTOL_AIMED, aim)
+        + Vec3::new(0.0, (0.004 + 0.008 * hip) * kick - 0.16 * dip, 0.045 * kick);
+    tf.rotation = Quat::from_euler(EulerRot::YXZ, 0.05 * hip, (0.07 + 0.09 * hip) * kick - 0.5 * dip, 0.25 * dip);
     if let Ok(mut slide) = slide.single_mut() {
         slide.translation.z = 0.045 * kick;
     }
@@ -501,8 +538,8 @@ fn build_hud(commands: &mut Commands, font: &Handle<Font>) {
     hud_text(commands, font, "", 44.0, gold, 0.0, 130.0, Prompt);
 
     // Crosshair (two thin bars).
-    hud_sprite(commands, Color::srgb(0.95, 0.95, 0.95), Vec2::new(26.0, 3.0), Vec2::ZERO, 10.0, ());
-    hud_sprite(commands, Color::srgb(0.95, 0.95, 0.95), Vec2::new(3.0, 26.0), Vec2::ZERO, 10.0, ());
+    hud_sprite(commands, Color::srgb(0.95, 0.95, 0.95), Vec2::new(26.0, 3.0), Vec2::ZERO, 10.0, Crosshair);
+    hud_sprite(commands, Color::srgb(0.95, 0.95, 0.95), Vec2::new(3.0, 26.0), Vec2::ZERO, 10.0, Crosshair);
 
     // Health bar (top-left; shown only on stages with enemies).
     hud_sprite(
@@ -663,6 +700,45 @@ fn hold_mouse(
     }
 }
 
+/// Bring the sights up or down, with the zoom, and swap them for the crosshair.
+fn raise_sights(
+    time: Res<Time>,
+    mouse: Res<ButtonInput<MouseButton>>,
+    hands: Res<Hands>,
+    m: Res<Match>,
+    mut sights: ResMut<Sights>,
+    mut view: Query<&mut Projection, With<Player>>,
+    mut crosshair: Query<&mut Visibility, With<Crosshair>>,
+) {
+    let dt = time.delta_secs();
+    sights.held += dt;
+    if mouse.just_pressed(MouseButton::Right) {
+        sights.was_up = sights.up;
+        sights.up = true;
+        sights.held = 0.0;
+    }
+    if mouse.just_released(MouseButton::Right) && (sights.was_up || sights.held > TAP_TIME) {
+        sights.up = false;
+    }
+    if !hands.aiming || hands.touch || m.phase == Phase::Scored {
+        sights.up = false;
+    }
+    let step = dt / AIM_TIME;
+    let amount = (sights.amount + if sights.up && !m.reloading { step } else { -step }).clamp(0.0, 1.0);
+    if amount == sights.amount {
+        return;
+    }
+    sights.amount = amount;
+    if let Ok(mut view) = view.single_mut() {
+        if let Projection::Perspective(lens) = view.as_mut() {
+            lens.fov = 2.0 * ((FIELD_OF_VIEW.to_radians() / 2.0).tan() / sights.zoom()).atan();
+        }
+    }
+    for mut shown in &mut crosshair {
+        shown.set_if_neq(if amount > 0.5 { Visibility::Hidden } else { Visibility::Inherited });
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn gather_input(
     keys: Res<ButtonInput<KeyCode>>,
@@ -670,6 +746,7 @@ fn gather_input(
     mouse_motion: Res<AccumulatedMouseMotion>,
     touches: Res<Touches>,
     hands: Res<Hands>,
+    sights: Res<Sights>,
     hud_cam: Query<(&Camera, &GlobalTransform), With<HudCam>>,
     buttons: Query<(&Btn, &Transform, &Sprite, &Visibility)>,
     mut controls: ResMut<Controls>,
@@ -698,7 +775,7 @@ fn gather_input(
     // `asked` is 0 for the click that took the mouse, which shouldn't also fire.
     let aiming = hands.aiming && hands.asked > 0.0;
     if aiming {
-        controls.look += Vec2::new(-mouse_motion.delta.x, -mouse_motion.delta.y) * 0.0022;
+        controls.look += Vec2::new(-mouse_motion.delta.x, -mouse_motion.delta.y) * 0.0022 / sights.zoom();
     }
     if aiming && mouse.just_pressed(MouseButton::Left) {
         controls.fire = true;
@@ -786,6 +863,7 @@ fn gather_input(
 fn apply_look_move(
     time: Res<Time>,
     controls: Res<Controls>,
+    sights: Res<Sights>,
     mut q: Query<(&mut Transform, &mut Player)>,
 ) {
     let Ok((mut tf, mut player)) = q.single_mut() else { return };
@@ -798,6 +876,7 @@ fn apply_look_move(
     let mut pos = tf.translation;
     pos += (forward * controls.move_vec.y + right * controls.move_vec.x)
         * MOVE_SPEED
+        * (1.0 - 0.45 * sights.eased())
         * time.delta_secs();
     pos.x = pos.x.clamp(-BOUND_X, BOUND_X);
     pos.z = pos.z.clamp(BOUND_Z_FAR, BOUND_Z_NEAR);
@@ -808,6 +887,8 @@ fn apply_look_move(
 
 fn fire_system(
     controls: Res<Controls>,
+    hands: Res<Hands>,
+    sights: Res<Sights>,
     mut m: ResMut<Match>,
     cam: Query<&GlobalTransform, With<Player>>,
     mut commands: Commands,
@@ -826,7 +907,11 @@ fn fire_system(
     }
     let Ok(gt) = cam.single() else { return };
     let origin = gt.translation();
-    let dir = *gt.forward();
+    // A touch screen has no right button, so its shots don't stray.
+    let spread = if hands.touch { 0.0 } else { HIP_SPREAD * (1.0 - sights.eased()) };
+    let mut rng = rand::thread_rng();
+    let stray = Vec2::from_angle(rng.gen_range(0.0..TAU)) * spread * rng.gen_range(0.0f32..1.0).sqrt();
+    let dir = (*gt.forward() + gt.right() * stray.x + gt.up() * stray.y).normalize();
     let res = m.shoot(origin, dir);
     if res.on_target {
         let color = if res.bad {
@@ -1222,7 +1307,7 @@ fn prompts(
     let hint = if hands.touch {
         "Left side: move     Right side: look"
     } else {
-        "WASD move     Mouse aim     Click fire     R reload     Enter stop early     Esc frees the mouse"
+        "WASD move     Mouse look     Click fire     Right click aim     R reload     Enter stop early     Esc frees the mouse"
     };
     for mut text in &mut texts.p0() {
         if text.0 != prompt {
