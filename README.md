@@ -28,6 +28,7 @@ No art or audio assets.
   **FIRE** button = shoot, **RELOAD** button = reload. The crosshair is where
   you'll hit.
 - **Mouse and keyboard:** `WASD` = move, mouse = look, left-click = fire (one shot a click),
+  right button = aim down the sights (hold it, or click it to switch aiming on and off),
   `R` = reload, `Space` = start or retry, `Esc` = free the mouse.
 
 You carry a **10-round magazine** — you can't clear a stage on one mag, so

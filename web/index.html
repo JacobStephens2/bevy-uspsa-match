@@ -39,7 +39,7 @@
 </head>
 <body>
 <nav><a href="../">All versions</a><button id="sound" type="button"></button></nav>
-<main><canvas id="range" aria-label="Shooting range. W A S D moves, the mouse aims, click fires, R reloads, Space starts."></canvas></main>
+<main><canvas id="range" aria-label="Shooting range. W A S D moves, the mouse looks, click fires, right click aims down the sights, R reloads, Space starts."></canvas></main>
 <p id="loading">Setting up the range…</p>
 <p id="turn">Turn your phone sideways to play.</p>
 <script>
@@ -63,6 +63,7 @@
     canvas.addEventListener("click", () => { if (wantsMouse && !document.pointerLockElement) ask(); });
     document.addEventListener("pointerlockchange", () => { if (!document.pointerLockElement) wantsMouse = false; });
   }
+  addEventListener("contextmenu", event => event.preventDefault()); // the right button aims
   addEventListener("TrunkApplicationStarted", () => document.body.classList.add("ready"));
 </script>
 <noscript>The game needs JavaScript and WebAssembly.</noscript>
